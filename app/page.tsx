@@ -139,9 +139,14 @@ function createUniqueHeader(header: string, usedHeaders: Set<string>) {
   return candidate;
 }
 
-function suggestOrderKey(headers: string[], currentMasterKey: string) {
+function findOrderSkuHeaders(headers: string[]) {
   const likelyShopSku = headers.find((header) => /shop.?sku|sku.*falabella|falabella.*sku/i.test(header));
   const likelySellerSku = headers.find((header) => /seller.?sku|sku.*seller|sku.*vendedor/i.test(header));
+  return { likelyShopSku, likelySellerSku };
+}
+
+function suggestOrderKey(headers: string[], currentMasterKey: string) {
+  const { likelyShopSku, likelySellerSku } = findOrderSkuHeaders(headers);
   const genericSku = headers.find((header) => /(^|\s|_)sku($|\s|_)/i.test(header));
   if (likelyShopSku) return { masterKey: "ShopSku Falabella", ordersKey: likelyShopSku };
   if (likelySellerSku) return { masterKey: "SKU seller", ordersKey: likelySellerSku };
@@ -443,7 +448,10 @@ export default function Home() {
     let matched = 0;
     let unmatched = 0;
     const preview: MatchRow[] = [];
-    const exportRows = [[ordersKey, "Nombre actualizado", "Sabor consolidado"]];
+    const { likelySellerSku, likelyShopSku } = findOrderSkuHeaders(ordersSheet.headers);
+    const sellerHeader = masterKey === "SKU seller" ? ordersKey : likelySellerSku;
+    const shopHeader = masterKey === "ShopSku Falabella" ? ordersKey : likelyShopSku;
+    const exportRows = [["SKU del vendedor", "SKU de Falabella", "Nombre actualizado", "Sabor consolidado"]];
     for (const row of ordersSheet.rows) {
       const displayedKey = row[ordersKey] ?? "";
       const key = normalizeKey(displayedKey);
@@ -462,7 +470,9 @@ export default function Home() {
       if (found) matched += 1;
       else unmatched += 1;
       if (preview.length < 8) preview.push({ key: displayedKey, updatedName, flavors, matched: found });
-      exportRows.push([displayedKey, updatedName, resolved.flavor]);
+      const sellerSku = (sellerHeader ? row[sellerHeader] : "") || product?.["SKU seller"] || "";
+      const shopSku = (shopHeader ? row[shopHeader] : "") || product?.["ShopSku Falabella"] || "";
+      exportRows.push([sellerSku, shopSku, updatedName, resolved.flavor]);
     }
     setResults({ exportRows, preview, flavorColumns, derivedColumns, matched, unmatched, duplicates });
     requestAnimationFrame(() => document.getElementById("resultado")?.scrollIntoView({ behavior: "smooth", block: "start" }));
@@ -491,13 +501,13 @@ export default function Home() {
           <section className="config-card">
             <div className="section-heading"><div><span className="kicker">Paso 3</span><h2>Conecta la llave de los pedidos</h2><p>Elige qué identificador del maestro aparece en tu Excel de pedidos.</p></div><span className="auto-badge">Sugerencia automática</span></div>
             <div className="mapping-row"><FieldSelect label="Llave del maestro Falabella" value={masterKey} onChange={(value) => { setMasterKey(value); setResults(null); }} options={MASTER_KEYS} /><span className="link-symbol" aria-hidden="true">↔</span><FieldSelect label="Columna equivalente en pedidos" value={ordersKey} onChange={(value) => { setOrdersKey(value); setResults(null); }} options={ordersSheet.headers} /></div>
-            <div className="config-footer"><p><span aria-hidden="true">✓</span> La descarga incluye solo la columna del cruce, el nombre actualizado y el sabor consolidado.</p><button className="primary-button" type="button" disabled={!canMatch} onClick={crossFiles}>Cruzar pedidos <span>→</span></button></div>
+            <div className="config-footer"><p><span aria-hidden="true">✓</span> La descarga incluye ambos SKU, el nombre actualizado y el sabor consolidado.</p><button className="primary-button" type="button" disabled={!canMatch} onClick={crossFiles}>Cruzar pedidos <span>→</span></button></div>
           </section>
         ) : ordersSheet && !masterLoading ? <div className="error-message master-help">No fue posible cargar el maestro actualizado incluido en la página.</div> : null}
 
         {results && (
           <section className="result-card" id="resultado">
-            <div className="result-top"><div className="success-icon" aria-hidden="true">✓</div><div><span className="kicker">Cruce completado</span><h2>Tu archivo está listo</h2><p>El Excel incluye <strong>{results.exportRows[0][0]}, Nombre actualizado y Sabor consolidado</strong>. La vista previa muestra las fuentes para que puedas revisarlas.</p></div><button className="download-button" type="button" onClick={download}>↓ Descargar Excel</button></div>
+            <div className="result-top"><div className="success-icon" aria-hidden="true">✓</div><div><span className="kicker">Cruce completado</span><h2>Tu archivo está listo</h2><p>El Excel incluye <strong>SKU del vendedor, SKU de Falabella, Nombre actualizado y Sabor consolidado</strong>. La vista previa muestra las fuentes para que puedas revisarlas.</p></div><button className="download-button" type="button" onClick={download}>↓ Descargar Excel</button></div>
             <div className="stats-grid"><div><span>Coincidencias</span><strong>{results.matched.toLocaleString("es-CL")}</strong><small>{matchRate}% del archivo</small></div><div><span>Sin coincidencia</span><strong className={results.unmatched ? "warning-text" : ""}>{results.unmatched.toLocaleString("es-CL")}</strong><small>Quedan con el nombre vacío</small></div><div><span>Total procesado</span><strong>{totalProcessed.toLocaleString("es-CL")}</strong><small>Filas de pedidos</small></div></div>
             {results.duplicates > 0 && <div className="notice">Encontramos {results.duplicates} llave(s) repetida(s) en el maestro. Se utilizó la primera aparición.</div>}
             <div className="preview-wrap"><div className="preview-title"><h3>Vista previa</h3><span>Primeras {results.preview.length} filas</span></div><div className="table-scroll"><table><thead><tr><th>{ordersKey}</th><th>Nombre actualizado</th>{results.flavorColumns.map(({ output }) => <th key={output}>{output}</th>)}<th>{results.derivedColumns.flavor}</th><th>{results.derivedColumns.source}</th><th>{results.derivedColumns.review}</th><th>Estado</th></tr></thead><tbody>{results.preview.map((row, index) => <tr key={`${row.key}-${index}`}><td>{row.key || <em>Vacío</em>}</td><td>{row.updatedName || <span className="empty-value">Sin coincidencia</span>}</td>{results.flavorColumns.map(({ output }) => <td key={output}>{row.flavors[output] || <span className="empty-value">—</span>}</td>)}<td>{row.flavors[results.derivedColumns.flavor] || <span className="empty-value">—</span>}</td><td>{row.flavors[results.derivedColumns.source] || <span className="empty-value">—</span>}</td><td>{row.flavors[results.derivedColumns.review]}</td><td><span className={`status ${row.matched ? "matched" : "unmatched"}`}>{row.matched ? "Encontrado" : "Revisar"}</span></td></tr>)}</tbody></table></div></div>
