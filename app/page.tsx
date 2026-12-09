@@ -6,10 +6,11 @@ import * as XLSX from "xlsx";
 type ExcelRow = Record<string, string>;
 type ParsedSheet = { name: string; headers: string[]; rows: ExcelRow[] };
 type ParsedBook = { fileName: string; sheets: ParsedSheet[] };
-type MasterFile = { fileName: string; products: ExcelRow[]; flavorColumns: string[]; flavorCatalog: string[] };
+type CatalogFlavor = { flavor: string; source: string; review: string; reason: string };
+type MasterFile = { fileName: string; products: ExcelRow[]; flavorColumns: string[]; flavorCatalog: string[]; catalogFlavors: Map<ExcelRow, CatalogFlavor> };
 type FlavorColumn = { source: string; output: string };
 type MatchRow = { key: string; updatedName: string; flavors: ExcelRow; matched: boolean };
-type DerivedColumns = { flavor: string; source: string; review: string };
+type DerivedColumns = { flavor: string; source: string; review: string; reason: string };
 type Results = { rows: ExcelRow[]; preview: MatchRow[]; flavorColumns: FlavorColumn[]; derivedColumns: DerivedColumns; matched: number; unmatched: number; duplicates: number };
 
 const MASTER_KEYS = ["SKU seller", "ShopSku Falabella"];
@@ -204,6 +205,64 @@ function parseMasterWorkbook(workbook: XLSX.WorkBook) {
   return { products, flavorColumns: flavorColumns.map(({ header }) => header), flavorCatalog };
 }
 
+function mergeFlavorCatalog(master: ReturnType<typeof parseMasterWorkbook>, workbook: XLSX.WorkBook) {
+  const sheet = workbook.Sheets.Sabores;
+  if (!sheet) throw new Error("El catálogo no contiene la hoja Sabores.");
+
+  const [headers = [], ...rows] = XLSX.utils.sheet_to_json<string[]>(sheet, { header: 1, defval: "", raw: false });
+  const required = ["SellerSku", "ShopSku", "Nombre", "SABOR", "Origen", "Revisar", "Motivo"];
+  const indices = required.map((header) => headers.findIndex((cell) => normalizeHeader(cell) === normalizeHeader(header)));
+  if (!rows.length || indices.some((index) => index < 0)) {
+    throw new Error("Al catálogo de sabores le faltan datos o columnas obligatorias.");
+  }
+
+  const products = [...master.products];
+  const catalogFlavors = new Map<ExcelRow, CatalogFlavor>();
+  const sellerIndex = new Map<string, ExcelRow>();
+  const shopIndex = new Map<string, ExcelRow>();
+  for (const product of products) {
+    const sellerKey = normalizeKey(product["SKU seller"]);
+    const shopKey = normalizeKey(product["ShopSku Falabella"]);
+    if ((sellerKey && sellerIndex.has(sellerKey)) || (shopKey && shopIndex.has(shopKey))) {
+      throw new Error("El maestro histórico tiene SKU duplicados.");
+    }
+    if (sellerKey) sellerIndex.set(sellerKey, product);
+    if (shopKey) shopIndex.set(shopKey, product);
+  }
+
+  const seenSeller = new Set<string>();
+  const seenShop = new Set<string>();
+  for (const row of rows) {
+    const [seller, shop, name, flavor, source, review, reason] = indices.map((index) => cleanCell(row[index]));
+    const sellerKey = normalizeKey(seller);
+    const shopKey = normalizeKey(shop);
+    if (!sellerKey || !shopKey || !isValidFinalName(name) || seenSeller.has(sellerKey) || seenShop.has(shopKey)) {
+      throw new Error("El catálogo contiene filas incompletas o SKU duplicados.");
+    }
+    seenSeller.add(sellerKey);
+    seenShop.add(shopKey);
+
+    let product = sellerIndex.get(sellerKey);
+    const shopProduct = shopIndex.get(shopKey);
+    if (product !== shopProduct) {
+      throw new Error("Hay SKU que no coinciden entre el maestro histórico y el catálogo de sabores.");
+    }
+    if (!product) {
+      product = { "SKU seller": seller, "ShopSku Falabella": shop, Producto: name };
+      products.push(product);
+    }
+    catalogFlavors.set(product, { flavor, source, review, reason });
+  }
+
+  return { ...master, products, catalogFlavors };
+}
+
+async function loadMasterWorkbook(path: string, label: string) {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error(`No se pudo cargar ${label}.`);
+  return XLSX.read(await response.arrayBuffer(), { type: "array" });
+}
+
 function parseFile(file: File): Promise<ParsedBook> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -325,14 +384,14 @@ export default function Home() {
   const ordersSheet = ordersBook?.sheets[sheetIndex];
 
   useEffect(() => {
-    fetch("/falabella-productos.xlsx")
-      .then((response) => { if (!response.ok) throw new Error(); return response.arrayBuffer(); })
-      .then((buffer) => {
-        const workbook = XLSX.read(buffer, { type: "array" });
-        const parsedMaster = parseMasterWorkbook(workbook);
-        setMaster({ fileName: "falabella-productos.xlsx", ...parsedMaster });
+    Promise.all([
+      loadMasterWorkbook("/falabella-productos.xlsx", "el maestro histórico"),
+      loadMasterWorkbook("/catalogo_sabores.xlsx", "el catálogo de sabores"),
+    ])
+      .then(([historical, catalog]) => {
+        setMaster({ fileName: "catalogo_sabores.xlsx", ...mergeFlavorCatalog(parseMasterWorkbook(historical), catalog) });
       })
-      .catch(() => setMasterError("No se pudo leer el Excel maestro incluido en la página."))
+      .catch((caught: unknown) => setMasterError(caught instanceof Error ? caught.message : "No se pudieron cargar los datos del maestro."))
       .finally(() => setMasterLoading(false));
   }, []);
 
@@ -379,6 +438,7 @@ export default function Home() {
       flavor: createUniqueHeader("Sabor consolidado", usedHeaders),
       source: createUniqueHeader("Fuente del sabor", usedHeaders),
       review: createUniqueHeader("Revisar sabor", usedHeaders),
+      reason: createUniqueHeader("Motivo del sabor", usedHeaders),
     };
 
     let matched = 0;
@@ -391,12 +451,15 @@ export default function Home() {
       const product = found ? lookup.get(key) : undefined;
       const updatedName = product?.Producto ?? "";
       const flavors = Object.fromEntries(flavorColumns.map(({ source, output }) => [output, product?.[source] ?? ""]));
-      const resolved = product
+      // A blank in the curated catalog is intentional; only SKUs absent from it use the old rules.
+      const curated = product ? master.catalogFlavors.get(product) : undefined;
+      const resolved = curated ?? (product
         ? resolveFlavor(product, master.flavorCatalog)
-        : { flavor: "", source: "", review: "Sí: sin coincidencia" };
+        : { flavor: "", source: "", review: "Sí: sin coincidencia" });
       flavors[derivedColumns.flavor] = resolved.flavor;
       flavors[derivedColumns.source] = resolved.source;
       flavors[derivedColumns.review] = resolved.review;
+      flavors[derivedColumns.reason] = curated?.reason ?? "";
       if (found) matched += 1;
       else unmatched += 1;
       if (preview.length < 8) preview.push({ key: displayedKey, updatedName, flavors, matched: found });
@@ -428,7 +491,7 @@ export default function Home() {
           <section className="config-card">
             <div className="section-heading"><div><span className="kicker">Paso 3</span><h2>Conecta la llave de los pedidos</h2><p>Elige qué identificador del maestro aparece en tu Excel de pedidos.</p></div><span className="auto-badge">Sugerencia automática</span></div>
             <div className="mapping-row"><FieldSelect label="Llave del maestro Falabella" value={masterKey} onChange={(value) => { setMasterKey(value); setResults(null); }} options={MASTER_KEYS} /><span className="link-symbol" aria-hidden="true">↔</span><FieldSelect label="Columna equivalente en pedidos" value={ordersKey} onChange={(value) => { setOrdersKey(value); setResults(null); }} options={ordersSheet.headers} /></div>
-            <div className="config-footer"><p><span aria-hidden="true">✓</span> Se conservarán todas las fuentes de sabor y se agregará un sabor consolidado con su origen y control de diferencias.</p><button className="primary-button" type="button" disabled={!canMatch} onClick={crossFiles}>Cruzar pedidos <span>→</span></button></div>
+            <div className="config-footer"><p><span aria-hidden="true">✓</span> El catálogo de sabores tiene prioridad. El Excel conserva las fuentes anteriores e incluye el origen, la revisión y el motivo del sabor.</p><button className="primary-button" type="button" disabled={!canMatch} onClick={crossFiles}>Cruzar pedidos <span>→</span></button></div>
           </section>
         ) : ordersSheet && !masterLoading ? <div className="error-message master-help">No fue posible cargar el maestro actualizado incluido en la página.</div> : null}
 
