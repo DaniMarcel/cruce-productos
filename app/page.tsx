@@ -10,7 +10,7 @@ type CatalogFlavor = { flavor: string; source: string; review: string; reason: s
 type MasterFile = { fileName: string; products: ExcelRow[]; flavorColumns: string[]; flavorCatalog: string[]; catalogFlavors: Map<ExcelRow, CatalogFlavor> };
 type FlavorColumn = { source: string; output: string };
 type MatchRow = { key: string; updatedName: string; flavors: ExcelRow; matched: boolean };
-type DerivedColumns = { flavor: string; source: string; review: string; reason: string };
+type DerivedColumns = { flavor: string; source: string; review: string };
 type Results = { rows: ExcelRow[]; preview: MatchRow[]; flavorColumns: FlavorColumn[]; derivedColumns: DerivedColumns; matched: number; unmatched: number; duplicates: number };
 
 const MASTER_KEYS = ["SKU seller", "ShopSku Falabella"];
@@ -438,7 +438,6 @@ export default function Home() {
       flavor: createUniqueHeader("Sabor consolidado", usedHeaders),
       source: createUniqueHeader("Fuente del sabor", usedHeaders),
       review: createUniqueHeader("Revisar sabor", usedHeaders),
-      reason: createUniqueHeader("Motivo del sabor", usedHeaders),
     };
 
     let matched = 0;
@@ -459,7 +458,6 @@ export default function Home() {
       flavors[derivedColumns.flavor] = resolved.flavor;
       flavors[derivedColumns.source] = resolved.source;
       flavors[derivedColumns.review] = resolved.review;
-      flavors[derivedColumns.reason] = curated?.reason ?? "";
       if (found) matched += 1;
       else unmatched += 1;
       if (preview.length < 8) preview.push({ key: displayedKey, updatedName, flavors, matched: found });
@@ -491,7 +489,7 @@ export default function Home() {
           <section className="config-card">
             <div className="section-heading"><div><span className="kicker">Paso 3</span><h2>Conecta la llave de los pedidos</h2><p>Elige qué identificador del maestro aparece en tu Excel de pedidos.</p></div><span className="auto-badge">Sugerencia automática</span></div>
             <div className="mapping-row"><FieldSelect label="Llave del maestro Falabella" value={masterKey} onChange={(value) => { setMasterKey(value); setResults(null); }} options={MASTER_KEYS} /><span className="link-symbol" aria-hidden="true">↔</span><FieldSelect label="Columna equivalente en pedidos" value={ordersKey} onChange={(value) => { setOrdersKey(value); setResults(null); }} options={ordersSheet.headers} /></div>
-            <div className="config-footer"><p><span aria-hidden="true">✓</span> El catálogo de sabores tiene prioridad. El Excel conserva las fuentes anteriores e incluye el origen, la revisión y el motivo del sabor.</p><button className="primary-button" type="button" disabled={!canMatch} onClick={crossFiles}>Cruzar pedidos <span>→</span></button></div>
+            <div className="config-footer"><p><span aria-hidden="true">✓</span> El Excel mantiene las mismas columnas. El nuevo catálogo se usa para calcular el sabor consolidado.</p><button className="primary-button" type="button" disabled={!canMatch} onClick={crossFiles}>Cruzar pedidos <span>→</span></button></div>
           </section>
         ) : ordersSheet && !masterLoading ? <div className="error-message master-help">No fue posible cargar el maestro actualizado incluido en la página.</div> : null}
 
