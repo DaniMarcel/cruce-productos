@@ -15,8 +15,8 @@
 
 # next.js
 /.next/
-/.vinext/
 /out/
+/public/catalog/
 
 # misc
 .DS_Store
@@ -36,7 +36,7 @@ yarn-error.log*
 
 # typescript
 next-env.d.ts
-/dist/
-/.wrangler/
+
+# local outputs
 /outputs/
 /work/
