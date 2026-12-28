@@ -75,7 +75,14 @@ export function readCatalogPhotos(workbook: CatalogPackage, photoColumn: number)
 export function createOrderWorkbook(rows: string[][], rowPhotos: (CatalogPhoto | undefined)[]) {
   const photoColumn = rows[0].length;
   const sheet = XLSX.utils.aoa_to_sheet(rows.map((row, index) => [...row, index === 0 ? "FOTO" : ""]));
-  sheet["!cols"] = [...Array.from({ length: photoColumn }, () => ({})), { wch: 17 }];
+  // Excel can collapse columns declared without an explicit width.
+  const widths = rows[0].map((header) => header.length + 3);
+  for (const row of rows) {
+    row.forEach((value, index) => {
+      widths[index] = Math.max(widths[index], Math.min(80, value.length + 3));
+    });
+  }
+  sheet["!cols"] = [...widths.map((wch) => ({ wch })), { wch: 17 }];
   sheet["!rows"] = [{}, ...rowPhotos.map((photo) => photo ? { hpt: 67.5 } : {})];
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, sheet, "Pedidos cruzados");
