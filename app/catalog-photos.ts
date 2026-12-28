@@ -98,8 +98,9 @@ export function createOrderWorkbook(rows: string[][], rowPhotos: (CatalogPhoto |
     if (!entry?.content) throw new Error(`No se encontró ${path} en el Excel de salida.`);
     return decoder.decode(entry.content);
   };
+  // CFB needs a root-relative path to replace nested entries instead of duplicating them.
   const put = (path: string, value: string | Uint8Array) =>
-    XLSX.CFB.utils.cfb_add(zip, path, typeof value === "string" ? encoder.encode(value) : value);
+    XLSX.CFB.utils.cfb_add(zip, `/${path}`, typeof value === "string" ? encoder.encode(value) : value);
   const sheetPath = "xl/worksheets/sheet1.xml";
   const column = XLSX.utils.encode_col(photoColumn);
   put(sheetPath, read(sheetPath).replace(new RegExp(`<c r="${column}(\\d+)"[^>]*>[\\s\\S]*?<\\/c>`, "g"), (cell, row) => {
